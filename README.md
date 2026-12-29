@@ -1,0 +1,222 @@
+# Sweety — Backend API (Node.js + Express + PostgreSQL)
+
+Production-quality REST API for **Sweety — Blood Glucose Tracker**, built with a clean layered architecture, PostgreSQL transactions & advisory locks, JWT authentication, ownership-based authorization, Zod validation pipelines, rate limiting, and Jest + Supertest tests.
+
+## 1. Architecture
+
+```text
+backend/
+├── src/
+│   ├── config/          # Environment validation (Zod), pg Pool, Helmet & CORS
+│   ├── controllers/     # Thin HTTP handlers wrapped in asyncHandler
+│   ├── services/        # Business logic, bcrypt/JWT, transactions, report rules
+│   ├── repositories/    # Parameterized PostgreSQL queries only
+│   ├── routes/          # Endpoint definitions with composed middlewares
+│   ├── middlewares/     # Auth guard, ownership guard, Zod pipe, rate limits, error & 404
+│   ├── validators/      # Strict Zod schemas (body, query, params)
+│   ├── utils/           # ApiError, ApiResponse, asyncHandler, strict date utils
+│   ├── database/
+│   │   ├── migrations/  # Versioned SQL migrations
+│   │   ├── seeds/       # Idempotent demo seed script
+│   │   ├── migrate.js   # Migration runner with schema_migrations tracking
+│   │   └── schema.sql   # Canonical schema reference
+│   ├── app.js           # Express application wiring
+│   └── server.js        # Startup DB probe & graceful shutdown
+├── tests/
+│   ├── auth.test.js
+│   ├── readings.test.js
+│   ├── reports.test.js
+│   ├── security.test.js
+│   └── unit.validation-security.test.js
+├── .env.example
+└── package.json
+```
+
+### Engineering Concepts Demonstrated
+
+| Concept | Implementation | Why |
+|---|---|---|
+| Authentication Guard | `middlewares/authenticate.middleware.js` | Verifies Bearer JWT signature/expiry and sets `req.user`. |
+| Authorization Guard | `middlewares/authorize.middleware.js` | Enforces record ownership (`user_id === req.user.id`); returns `404` for missing or cross-user records to prevent IDOR enumeration. |
+| Validation Pipes | `middlewares/validate.middleware.js` + `validators/*.js` | Zod `safeParse` pipeline validates `body`, `query`, and `params` before controllers run. |
+| Rate Limiting | `middlewares/rateLimit.middleware.js` | Separate limits for general API, failed logins (`skipSuccessfulRequests: true`), signups, and reading mutations. |
+| Separation of Concerns | Routes → Controllers → Services → Repositories | Keeps SQL out of controllers/services and business logic out of HTTP handlers. |
+| Query Optimization | Composite index `(user_id, reading_date DESC, created_at DESC)`, explicit columns, SQL `MAX`/`MIN`/`AVG`/`COUNT`, `LIMIT`/`OFFSET` | Avoids `SELECT *`, N+1 queries, and JS-side report aggregation. |
+| Concurrency & Transactions | `withTransaction` + `pg_advisory_xact_lock(hashtext(userId), hashtext(date))` | Guarantees concurrent writes cannot bypass the 4-readings/day limit; sorted multi-date locking prevents deadlocks on date updates. |
+| Error Handling | `ApiError` + `error.middleware.js` | Maps PostgreSQL codes (`23505`, `23503`, `23514`, `22P02`) safely without exposing SQL, credentials, or stack traces in production. |
+
+## 2. Technology Stack
+
+- Node.js (CommonJS) & Express 4
+- PostgreSQL with `pg` (node-postgres connection pool; `DATE` OID 1082 returned as exact `YYYY-MM-DD` strings)
+- `bcrypt` for password hashing
+- `jsonwebtoken` for JWT signing/verification
+- `zod` for request and environment validation
+- `express-rate-limit`, `helmet`, `cors`, `dotenv`
+- `jest` & `supertest`
+
+## 3. Database Schema
+
+### `users`
+- `id` UUID primary key (`gen_random_uuid()`)
+- `name` VARCHAR(80) not null
+- `email` VARCHAR(255) not null (case-insensitive unique index on `LOWER(email)`)
+- `password_hash` VARCHAR(255) not null
+- `created_at`, `updated_at` TIMESTAMPTZ
+
+### `readings`
+- `id` UUID primary key
+- `user_id` UUID FK → `users(id) ON DELETE CASCADE` (deliberate policy: deleting a user removes their private health records)
+- `reading_date` DATE not null (`CHECK (reading_date <= CURRENT_DATE)`)
+- `slot` VARCHAR(32) not null (`MORNING`, `AFTER_BREAKFAST`, `AFTER_LUNCH`, `AFTER_DINNER`)
+- `value` INTEGER not null (`CHECK (value >= 40 AND value <= 600)`)
+- `UNIQUE (user_id, reading_date, slot)`
+- Indexes: `idx_readings_user_id`, `idx_readings_reading_date`, `idx_readings_user_date_created`
+
+## 4. Setup & Commands
+
+```bash
+cd backend
+npm install
+cp .env.example .env
+# Edit .env with your PostgreSQL credentials and a strong JWT_SECRET
+npm run migrate
+npm run seed
+npm run dev
+```
+
+Demo account created by `npm run seed`:
+- **Email:** `demo@sweety.test`
+- **Password:** `Sweety123` (10 sample readings across today, yesterday, 2 days ago, and 35 days ago)
+
+Production startup:
+
+```bash
+npm start
+```
+
+Health check:
+
+```http
+GET /health
+```
+
+## 5. Date & Timezone Policy
+
+- All API dates use strict calendar-validated `YYYY-MM-DD` strings (invalid dates like `2026-02-30` are rejected).
+- `APP_TIMEZONE` (default `UTC`) controls "today" for future-date rejection.
+- PostgreSQL `DATE` OID `1082` is parsed directly as a string so dates never shift across timezones.
+- The database column `reading_date` is exposed as `date` in JSON payloads to match the frontend API contract.
+
+## 6. API Endpoints
+
+### Auth (`/api/auth`)
+
+#### `POST /api/auth/signup`
+Request:
+```json
+{ "name": "Alice", "email": "alice@example.com", "password": "StrongPassword123" }
+```
+Response (`201`):
+```json
+{
+  "success": true,
+  "message": "Account created successfully.",
+  "data": {
+    "user": { "id": "uuid", "name": "Alice", "email": "alice@example.com", "created_at": "...", "updated_at": "..." },
+    "token": "<jwt>"
+  }
+}
+```
+
+#### `POST /api/auth/login`
+Request:
+```json
+{ "email": "alice@example.com", "password": "StrongPassword123" }
+```
+Returns `200` with `{ success, message, data: { user, token } }` or generic `401` on invalid credentials.
+
+#### `POST /api/auth/logout` (Bearer token)
+Returns `200` `{ success: true, message: "Logged out successfully." }`.
+
+#### `GET /api/auth/me` (Bearer token)
+Returns `200` `{ success: true, data: { user } }`.
+
+### Readings (`/api/readings` — Bearer token required)
+
+- `POST /api/readings` — `{ date: "YYYY-MM-DD", slot: "MORNING", value: 95 }` → `201`
+- `GET /api/readings?page=1&limit=10&sort=date&order=desc&count=all&search=lunch&date=YYYY-MM-DD&startDate=YYYY-MM-DD&endDate=YYYY-MM-DD&slot=MORNING` → `200`
+  - Supported reusable query params (via `parseQueryParams` middleware):
+    - `page` (positive integer; default `1`)
+    - `limit` (positive integer, clamped to `MAX_PAGE_LIMIT`; default `DEFAULT_PAGE_LIMIT=10`)
+    - `count` (`all` subject to `MAX_COUNT_ALL_LIMIT=1000`, or a positive integer overriding `limit`)
+    - `sort` (strictly allowlisted: `date`, `reading_date`, `slot`, `value`, `created_at`, `updated_at`; default `date`)
+    - `order` (`ASC` or `DESC`, case-insensitive; default `DESC`)
+    - `search` (trimmed, control-char stripped, capped at 100 chars, SQL `LIKE` wildcards escaped)
+  ```json
+  {
+    "success": true,
+    "data": [{ "id": "uuid", "date": "2026-10-15", "slot": "MORNING", "value": 95, "created_at": "...", "updated_at": "..." }],
+    "pagination": {
+      "total_records": 25,
+      "current_page": 1,
+      "per_page": 10,
+      "total_pages": 3
+    }
+  }
+  ```
+- `GET /api/readings/:id` → `200` or `404`
+- `PUT /api/readings/:id` — `{ date, slot, value }` → `200` / `404` / `409`
+- `DELETE /api/readings/:id` → `200` or `404`
+
+### Reports (`/api/reports` — Bearer token required)
+
+- `GET /api/reports/daily?date=2026-10-15&page=1&limit=10&sort=slot&order=asc&count=all&search=lunch` → returns `{ success, data: { highest, lowest, average, count, startDate, endDate, readings: [{ id, date, slot, value }] }, pagination: { total_records, current_page, per_page, total_pages } }` (summary stats always reflect the full day's readings)
+- `GET /api/reports/month-to-date?date=2026-10-15` → `{ highest, lowest, average, count, startDate: "2026-10-01", endDate: "2026-10-15" }`
+- `GET /api/reports/monthly?date=2026-10-15` → `{ highest, lowest, average, count, startDate: "2026-09-01", endDate: "2026-09-30" }`
+
+Empty periods return `count: 0` and `null` statistics (`highest`, `lowest`, `average`).
+
+## 7. Rate-Limiting Policies
+
+| Scope | Default Window | Default Limit | Notes |
+|---|---|---|---|
+| General `/api/*` | 15 min | 100 req / IP | Protects against flooding. |
+| `POST /api/auth/login` | 15 min | 5 **failed** attempts / IP | `skipSuccessfulRequests: true` avoids locking out valid users. |
+| `POST /api/auth/signup` | 15 min | 10 req / IP | Reduces spam registration. |
+| Reading mutations (`POST`/`PUT`/`DELETE`) | 15 min | 60 req / IP | Protects write endpoints. |
+
+> The default in-memory `express-rate-limit` store is appropriate for a single-instance assessment deployment. Multi-instance production deployments should use a shared store (such as Redis).
+
+## 8. Error Response Format
+
+```json
+{
+  "success": false,
+  "message": "Validation failed",
+  "errors": [
+    { "field": "value", "message": "Value must be between 40 and 600 mg/dl." }
+  ]
+}
+```
+
+## 9. Running Tests
+
+Ensure `TEST_DATABASE_URL` points to an isolated PostgreSQL test database for full DB integration coverage:
+
+```bash
+npm test
+```
+
+## 10. Query Inspection Tip (`EXPLAIN ANALYZE`)
+
+```sql
+EXPLAIN ANALYZE
+SELECT id, reading_date AS date, slot, value, created_at
+FROM readings
+WHERE user_id = '<user-uuid>'
+ORDER BY reading_date DESC, created_at DESC
+LIMIT 10 OFFSET 0;
+```
+
+This directly leverages `idx_readings_user_date_created`.
