@@ -9,14 +9,14 @@ backend/
 ├── src/
 │   ├── config/          # Environment validation (Zod), pg Pool, Helmet & CORS
 │   ├── controllers/     # Thin HTTP handlers wrapped in asyncHandler
-│   ├── services/        # Business logic, bcrypt/JWT, transactions, report rules
-│   ├── repositories/    # Parameterized PostgreSQL queries only
+│   ├── services/        # Business logic, bcrypt/JWT, refresh rotation, transactions, report rules
+│   ├── repositories/    # Parameterized PostgreSQL queries (user, reading, report, refreshToken)
 │   ├── routes/          # Endpoint definitions with composed middlewares
-│   ├── middlewares/     # Auth guard, ownership guard, Zod pipe, rate limits, error & 404
-│   ├── validators/      # Strict Zod schemas (body, query, params)
-│   ├── utils/           # ApiError, ApiResponse, asyncHandler, strict date utils
+│   ├── middlewares/     # Auth guard, ownership guard, Zod pipe, queryParams, rate limits, error & 404
+│   ├── validators/      # Strict Zod v4 schemas (body, query, params)
+│   ├── utils/           # ApiError, ApiResponse, asyncHandler, cookie.utils, date.utils, queryParams.utils
 │   ├── database/
-│   │   ├── migrations/  # Versioned SQL migrations
+│   │   ├── migrations/  # Versioned SQL migrations (001_initial_schema.sql, 002_refresh_tokens.sql)
 │   │   ├── seeds/       # Idempotent demo seed script
 │   │   ├── migrate.js   # Migration runner with schema_migrations tracking
 │   │   └── schema.sql   # Canonical schema reference
@@ -24,7 +24,10 @@ backend/
 │   └── server.js        # Startup DB probe & graceful shutdown
 ├── tests/
 │   ├── auth.test.js
+│   ├── critical-checks.test.js
+│   ├── queryParams.test.js
 │   ├── readings.test.js
+│   ├── remember-me.test.js
 │   ├── reports.test.js
 │   ├── security.test.js
 │   └── unit.validation-security.test.js
@@ -49,9 +52,9 @@ backend/
 
 - Node.js (CommonJS) & Express 4
 - PostgreSQL with `pg` (node-postgres connection pool; `DATE` OID 1082 returned as exact `YYYY-MM-DD` strings)
-- `bcrypt` for password hashing
-- `jsonwebtoken` for JWT signing/verification
-- `zod` for request and environment validation
+- `bcrypt` (`^6.0.0`) for password hashing (N-API prebuilds, zero `node-pre-gyp`/`tar` transitive dependency)
+- `jsonwebtoken` for short-lived access JWT signing/verification (`15m` default) + opaque SHA-256-hashed `HttpOnly` refresh cookies
+- `zod` (`^4.6.7`) for request and environment validation
 - `express-rate-limit`, `helmet`, `cors`, `dotenv`
 - `jest` & `supertest`
 
@@ -72,6 +75,17 @@ backend/
 - `value` INTEGER not null (`CHECK (value >= 40 AND value <= 600)`)
 - `UNIQUE (user_id, reading_date, slot)`
 - Indexes: `idx_readings_user_id`, `idx_readings_reading_date`, `idx_readings_user_date_created`
+
+### `refresh_tokens` (`002_refresh_tokens.sql`)
+- `id` UUID primary key
+- `user_id` UUID FK → `users(id) ON DELETE CASCADE`
+- `token_hash` CHAR(64) not null unique (SHA-256 digest of opaque refresh token; raw token is never persisted)
+- `remember_me` BOOLEAN not null default `FALSE`
+- `expires_at` TIMESTAMPTZ not null
+- `revoked_at` TIMESTAMPTZ nullable
+- `replaced_by_hash` CHAR(64) nullable (rotation chain for reuse detection)
+- `created_at` TIMESTAMPTZ not null default `NOW()`
+- Indexes: `idx_refresh_tokens_user_id`, `idx_refresh_tokens_expires_at`
 
 ## 4. Setup & Commands
 
@@ -115,7 +129,7 @@ GET /health
 #### `POST /api/auth/signup`
 Request:
 ```json
-{ "name": "Alice", "email": "alice@example.com", "password": "StrongPassword123" }
+{ "name": "Alice", "email": "alice@example.com", "password": "StrongPassword123", "rememberMe": false }
 ```
 Response (`201`):
 ```json
@@ -124,20 +138,25 @@ Response (`201`):
   "message": "Account created successfully.",
   "data": {
     "user": { "id": "uuid", "name": "Alice", "email": "alice@example.com", "created_at": "...", "updated_at": "..." },
-    "token": "<jwt>"
+    "token": "<jwt>",
+    "rememberMe": false
   }
 }
 ```
+Also sets an `HttpOnly`, `SameSite=Lax`, `Path=/api/auth` refresh cookie (`Secure` in production or when `SameSite=none`).
 
 #### `POST /api/auth/login`
 Request:
 ```json
-{ "email": "alice@example.com", "password": "StrongPassword123" }
+{ "email": "alice@example.com", "password": "StrongPassword123", "rememberMe": true }
 ```
-Returns `200` with `{ success, message, data: { user, token } }` or generic `401` on invalid credentials.
+Returns `200` with `{ success, message, data: { user, token, rememberMe } }` and sets the `HttpOnly` refresh cookie (persistent `Max-Age` when `rememberMe: true`, browser session cookie when `false`), or generic `401` on invalid credentials.
 
-#### `POST /api/auth/logout` (Bearer token)
-Returns `200` `{ success: true, message: "Logged out successfully." }`.
+#### `POST /api/auth/refresh` (HttpOnly refresh cookie)
+Atomically validates and rotates the opaque refresh token inside a PostgreSQL transaction, preserving the original `remember_me` flag and returning a new short-lived access JWT. Reusing an already-revoked token commits `revokeAllForUser` and returns `401`.
+
+#### `POST /api/auth/logout` (works with or without Bearer token)
+Revokes the refresh token hash from the cookie (if present), clears the `HttpOnly` refresh cookie, and returns `200` `{ success: true, message: "Logged out successfully." }`.
 
 #### `GET /api/auth/me` (Bearer token)
 Returns `200` `{ success: true, data: { user } }`.
