@@ -109,6 +109,17 @@ Production startup:
 npm start
 ```
 
+Running the Frontend Client (companion repository: [sweety-frontend](https://github.com/rajeshr62423/sweety-frontend)):
+
+```bash
+git clone https://github.com/rajeshr62423/sweety-frontend.git
+cd sweety-frontend
+npm install
+cp .env.example .env
+# Ensure VITE_API_BASE_URL=http://localhost:5000/api and VITE_WITH_CREDENTIALS=true
+npm run dev
+```
+
 Health check:
 
 ```http
@@ -239,3 +250,21 @@ LIMIT 10 OFFSET 0;
 ```
 
 This directly leverages `idx_readings_user_date_created`.
+
+## 11. Notes
+
+### Assumptions
+- **Timezone policy:** Reading dates are stored as timezone-agnostic `DATE` values (`YYYY-MM-DD`). `APP_TIMEZONE` (default `UTC`) determines "today" when rejecting future dates.
+- **Single-instance deployment:** Default in-memory `express-rate-limit` storage is suitable for a single server instance.
+- **Auth model:** Short-lived Bearer access JWTs (`15m` default) stay in frontend memory; persistent/session-only `HttpOnly` refresh cookies (`SameSite=Lax`, `Path=/api/auth`) handle Remember Me and silent rotation. In cross-site production deployments, `REFRESH_COOKIE_SAMESITE=none` and HTTPS are required.
+- **Glucose range & slots:** Whole integers from `40` to `600 mg/dl`, strictly 1 reading per slot per user per day and max `4` readings per day (`MORNING`, `AFTER_BREAKFAST`, `AFTER_LUNCH`, `AFTER_DINNER`).
+- **Missing-record disclosure:** Requests for another user's reading ID return `404` (same as nonexistent IDs) to prevent IDOR record enumeration.
+- **Password recovery:** Forgot/Reset Password UI exists on the frontend, but no SMTP/email reset API is wired yet on this server.
+
+### What I'd Improve With More Time
+- **Shared rate-limit store:** Move `express-rate-limit` to Redis for multi-instance horizontal scaling.
+- **Automated DB integration in CI:** Provision an ephemeral PostgreSQL instance (`TEST_DATABASE_URL`) in GitHub Actions so all 16 `TRUNCATE`-based Jest integration specs run automatically on every PR alongside the unit/security/mocked suites.
+- **Password recovery & email verification:** Add expiring hashed password-reset tokens with transactional email delivery and optional MFA.
+- **Audit & cleanup job:** Add a scheduled job to prune expired/revoked rows from `refresh_tokens`.
+- **PostgreSQL SSL config update:** Migrate connection URLs from `sslmode=require` to `sslmode=verify-full` ahead of `pg@9`.
+- **OpenAPI / Swagger docs & ESLint:** Publish an auto-generated API spec and add ESLint + Prettier scripts in CI.
