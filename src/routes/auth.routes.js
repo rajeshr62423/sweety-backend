@@ -27,7 +27,11 @@ router.post(
   authController.login
 );
 
-router.post("/logout", authenticate, authController.logout);
+// Uses HttpOnly refresh cookie; rotates token and issues a short-lived access JWT
+router.post("/refresh", authController.refresh);
+
+// Allows revoking refresh cookie even when the access JWT has already expired
+router.post("/logout", authController.logout);
 
 router.get("/me", authenticate, authController.getMe);
 

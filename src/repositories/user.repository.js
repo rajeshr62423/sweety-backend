@@ -18,7 +18,7 @@ const findByEmail = async (email) => {
   return result.rows[0] || null;
 };
 
-const findSafeById = async (id) => {
+const findSafeById = async (id, client = pool) => {
   const query = `
     SELECT
       id,
@@ -31,7 +31,7 @@ const findSafeById = async (id) => {
     LIMIT 1
   `;
 
-  const result = await pool.query(query, [id]);
+  const result = await client.query(query, [id]);
   return result.rows[0] || null;
 };
 

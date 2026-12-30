@@ -26,7 +26,12 @@ const envSchema = z.object({
   JWT_SECRET: z
     .string()
     .min(16, "JWT_SECRET must be at least 16 characters long"),
-  JWT_EXPIRES_IN: z.string().min(1).default("1d"),
+  JWT_EXPIRES_IN: z.string().min(1).default("15m"),
+  JWT_ACCESS_EXPIRES_IN: z.string().min(1).optional(),
+  REFRESH_SESSION_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+  REFRESH_REMEMBER_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+  REFRESH_COOKIE_NAME: z.string().min(1).default("sweety_refresh_token"),
+  REFRESH_COOKIE_SAMESITE: z.enum(["lax", "strict", "none"]).default("lax"),
   BCRYPT_SALT_ROUNDS: z.coerce.number().int().min(4).max(15).default(10),
 
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
@@ -71,6 +76,9 @@ function loadEnvironment(rawEnv = process.env) {
 
   return Object.freeze({
     ...data,
+    ACCESS_TOKEN_EXPIRES_IN: data.JWT_ACCESS_EXPIRES_IN || "15m",
+    REFRESH_COOKIE_SECURE:
+      data.NODE_ENV === "production" || data.REFRESH_COOKIE_SAMESITE === "none",
     ACTIVE_DATABASE_URL: activeDatabaseUrl,
     ALLOWED_ORIGINS: allowedOrigins,
     IS_PRODUCTION: data.NODE_ENV === "production",

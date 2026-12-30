@@ -15,6 +15,12 @@ function formatSlotLabel(slot) {
   return SLOT_LABELS[slot] || slot;
 }
 
+function formatDuplicateSlotMessage(slot) {
+  const label = formatSlotLabel(slot);
+  const article = /^[aeiou]/i.test(label) ? "an" : "a";
+  return `You already have ${article} ${label} reading for this date.`;
+}
+
 function toReadingDto(row) {
   return {
     id: row.id,
@@ -39,17 +45,13 @@ const createReading = async (userId, { date, slot, value }) => {
     );
 
     if (existingSlot) {
-      const label = formatSlotLabel(slot);
-      throw new ApiError(
-        409,
-        `You already have an ${label} reading for this date.`,
-        [
-          {
-            field: "slot",
-            message: `You already have an ${label} reading for this date.`,
-          },
-        ]
-      );
+      const msg = formatDuplicateSlotMessage(slot);
+      throw new ApiError(409, msg, [
+        {
+          field: "slot",
+          message: msg,
+        },
+      ]);
     }
 
     const dailyCount = await readingRepository.countReadingsForDate(
@@ -154,17 +156,13 @@ const updateReading = async (userId, readingId, { date, slot, value }) => {
     );
 
     if (duplicateSlot) {
-      const label = formatSlotLabel(slot);
-      throw new ApiError(
-        409,
-        `You already have an ${label} reading for this date.`,
-        [
-          {
-            field: "slot",
-            message: `You already have an ${label} reading for this date.`,
-          },
-        ]
-      );
+      const msg = formatDuplicateSlotMessage(slot);
+      throw new ApiError(409, msg, [
+        {
+          field: "slot",
+          message: msg,
+        },
+      ]);
     }
 
     const countOnTargetDate = await readingRepository.countReadingsForDate(

@@ -15,7 +15,7 @@ const UUID_REGEX =
 
 const validDateField = (label = "Date") =>
   z
-    .string({ required_error: `${label} is required.` })
+    .string({ error: `${label} is required.` })
     .refine(isValidCalendarDate, {
       message: `${label} must be a valid calendar date in YYYY-MM-DD format.`,
     });
@@ -26,15 +26,15 @@ const readingDateField = validDateField("Date").refine(
 );
 
 const slotField = z.enum(ALLOWED_SLOTS, {
-  errorMap: () => ({
-    message: `Slot must be one of: ${ALLOWED_SLOTS.join(", ")}.`,
-  }),
+  error: () => `Slot must be one of: ${ALLOWED_SLOTS.join(", ")}.`,
 });
 
 const glucoseValueField = z
   .number({
-    required_error: "Please enter a glucose value.",
-    invalid_type_error: "Value must be a whole number between 40 and 600 mg/dl.",
+    error: (issue) =>
+      issue.input === undefined
+        ? "Please enter a glucose value."
+        : "Value must be a whole number between 40 and 600 mg/dl.",
   })
   .int("Value must be a whole number between 40 and 600 mg/dl.")
   .min(GLUCOSE_MIN, `Value must be between ${GLUCOSE_MIN} and ${GLUCOSE_MAX} mg/dl.`)
